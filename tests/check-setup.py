@@ -88,26 +88,47 @@ echo called >> "$HOME/installer-calls"
         (skills / "example/SKILL.md").write_text("local version")
         (skills / "personal").mkdir()
         (skills / "personal/SKILL.md").write_text("keep me")
+        gemini = self.home / ".gemini"
+        gemini.mkdir(mode=0o700)
+        (gemini / "settings.json").write_text('{"theme":"dark"}\n')
+        (gemini / "oauth_creds.json").write_text('{"token":"keep"}\n')
         self.run_script("setup.sh")
         checkout = self.home / "projects/skills"
-        for directory in (".agents/skills", ".claude/skills"):
+        for directory in (".agents/skills", ".claude/skills", ".gemini/config/skills"):
             self.assertEqual((self.home / directory / "example").resolve(),
                              checkout / "skills/example")
         self.assertEqual((self.home / ".local/bin/example-tool").resolve(),
                          checkout / "skills/example/bin/example-tool")
+        self.assertEqual((gemini / "settings.json").read_text(), '{"theme":"dark"}\n')
+        self.assertEqual((gemini / "oauth_creds.json").read_text(), '{"token":"keep"}\n')
+        for created in (gemini / "config", gemini / "config/skills"):
+            self.assertEqual(created.stat().st_mode & 0o777, 0o700)
         backups = list((self.home / ".local/state/configs/config-backups").glob(
             "*/home/.agents/skills/example/SKILL.md"))
         self.assertEqual(len(backups), 1)
         self.assertEqual(backups[0].read_text(), "local version")
+        gemini_skills = gemini / "config/skills"
+        (gemini_skills / "personal").mkdir()
+        (gemini_skills / "personal/SKILL.md").write_text("keep gemini")
+        (gemini_skills / "added").mkdir()
+        (gemini_skills / "added/SKILL.md").write_text("local gemini added")
         new = self.upstream / "skills/added"
         new.mkdir()
         (new / "SKILL.md").write_text("new skill")
         (self.upstream / "skills/example/SKILL.md").write_text("updated skill")
         self.commit(self.upstream)
         self.run_script("setup.sh")
-        self.assertEqual((skills / "example/SKILL.md").read_text(), "updated skill")
-        self.assertEqual((skills / "added/SKILL.md").read_text(), "new skill")
+        for directory in (".agents/skills", ".claude/skills", ".gemini/config/skills"):
+            self.assertEqual((self.home / directory / "example/SKILL.md").read_text(), "updated skill")
+            self.assertEqual((self.home / directory / "added/SKILL.md").read_text(), "new skill")
+        gemini_backups = list((self.home / ".local/state/configs/config-backups").glob(
+            "*/home/.gemini/config/skills/added/SKILL.md"))
+        self.assertEqual(len(gemini_backups), 1)
+        self.assertEqual(gemini_backups[0].read_text(), "local gemini added")
         self.assertEqual((skills / "personal/SKILL.md").read_text(), "keep me")
+        self.assertEqual((gemini_skills / "personal/SKILL.md").read_text(), "keep gemini")
+        self.assertEqual((gemini / "settings.json").read_text(), '{"theme":"dark"}\n')
+        self.assertEqual((gemini / "oauth_creds.json").read_text(), '{"token":"keep"}\n')
         self.assertFalse((self.home / ".claude/settings.json").exists())
 
     def test_diverged_skills_checkout_stops_without_resetting_local_work(self):

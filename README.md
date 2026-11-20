@@ -57,8 +57,9 @@ Setup clones [the skills repo](https://github.com/ejarmand/skills) into
 `~/projects/skills` when missing, or runs `git pull --ff-only` in the existing
 checkout. Set `SKILLS_REPO` to use another location. Git conflicts or diverged
 history stop setup without resetting local work. The linker installs each
-canonical skill into `~/.agents/skills` and `~/.claude/skills`, and its executable
-`bin/` helpers into `~/.local/bin`, with the same backup policy as configs.
+canonical skill into `~/.agents/skills`, `~/.claude/skills`, and
+`~/.gemini/config/skills`, and its executable `bin/` helpers into `~/.local/bin`,
+with the same backup policy as configs.
 Unrelated skills and agent settings stay in place. Keep the skills checkout
 while links point to it; rerunning setup updates it and links new skills.
 The tool installer also installs and updates `litget` for the research skill.

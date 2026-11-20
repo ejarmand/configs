@@ -80,7 +80,7 @@ fi
 for manifest in "$skills_repo"/skills/*/SKILL.md; do
     [[ -f $manifest ]] || continue
     skill=${manifest%/SKILL.md}
-    for directory in .agents/skills .claude/skills; do
+    for directory in .agents/skills .claude/skills .gemini/config/skills; do
         relative=$directory/${skill##*/}
         link_config "$skill" "$HOME/$relative" "home/$relative"
     done
