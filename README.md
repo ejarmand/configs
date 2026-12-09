@@ -219,8 +219,9 @@ bash ./install-tools.sh
 
 Each tool is unpacked under `${XDG_DATA_HOME:-~/.local/share}` (`neovim`,
 `codex`, `opencode/cli`, `starship`, `pixi`, `uv/bin`, `litget`, `ripgrep`, `gh/cli`) and
-linked into `~/.local/bin`. On Linux `codex` is the fork's build; on macOS it's
-upstream's. nvm goes in `$NVM_DIR`, and Claude Code and Cursor wherever their
+linked into `~/.local/bin`. On Linux with glibc 2.39 or newer `codex` is the
+fork's build; on older Linux (such as Ubuntu 22.04) and macOS it's upstream's
+package. nvm goes in `$NVM_DIR`, and Claude Code and Cursor wherever their
 own installers put them. Cursor's installer always writes to
 `~/.local/share/cursor-agent`, so when the data directory is elsewhere, that path
 is linked into it first. opencode is v2, which comes from npm rather than GitHub

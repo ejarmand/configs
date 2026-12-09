@@ -1,8 +1,10 @@
 """Offline checks of the public setup and config-link commands."""
+import hashlib
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import unittest
 
@@ -400,6 +402,127 @@ echo called >> "$HOME/installer-calls"
         self.assertTrue(cursor.is_symlink())
         self.assertEqual((storage / ".local/share/cursor-agent/version").read_text(), "old cursor")
         self.run_script("setup.sh")
+
+    def test_codex_selects_build_by_glibc_and_verifies_binary(self):
+        (self.repo / "install/security-fixes.sh").write_text("#!/bin/sh\nexit 0\n")
+        (self.repo / "install/ca-env.sh").write_text(":\n")
+        (self.repo / "install/codex-sandbox.sh").write_text('#!/bin/sh\nprintf "%s\\n" "$2"\n')
+
+        fixtures = self.root / "codex-fixtures"
+        fixtures.mkdir()
+
+        def make_tarball(name, codex_script):
+            stage = self.root / f"stage-{name}"
+            (stage / "bin").mkdir(parents=True, exist_ok=True)
+            (stage / "codex-resources").mkdir(exist_ok=True)
+            codex_bin = stage / "bin/codex"
+            codex_bin.write_text(codex_script)
+            codex_bin.chmod(0o755)
+            bwrap_bin = stage / "codex-resources/bwrap"
+            bwrap_bin.write_text("#!/bin/sh\nexit 0\n")
+            bwrap_bin.chmod(0o755)
+            archive = fixtures / name
+            with tarfile.open(archive, "w:gz") as tar:
+                for item in ("bin", "codex-resources"):
+                    tar.add(stage / item, arcname=item)
+            return archive
+
+        upstream_name = "codex-package-x86_64-unknown-linux-musl.tar.gz"
+        upstream = make_tarball(upstream_name, "#!/bin/sh\necho upstream-musl\n")
+        upstream_sha = hashlib.sha256(upstream.read_bytes()).hexdigest()
+        (fixtures / "codex-package_SHA256SUMS").write_text(f"{upstream_sha}  {upstream_name}\n")
+        fork_name = "codex-fork-x86_64-linux.tar.gz"
+        make_tarball(fork_name, "#!/bin/sh\necho fork-build\n")
+
+        commands = self.root / "codex-commands"
+        commands.mkdir()
+        uname = commands / "uname"
+        uname.write_text('#!/bin/sh\ncase "$1" in -s) echo Linux;; -m) echo x86_64;; esac\n')
+        uname.chmod(0o755)
+        getconf = commands / "getconf"
+        getconf.write_text('#!/bin/sh\n[ "$1" = GNU_LIBC_VERSION ] && echo "glibc $TEST_GLIBC"\n')
+        getconf.chmod(0o755)
+        git = commands / "git"
+        git.write_text(
+            '#!/bin/sh\n'
+            'if [ "$1" = ls-remote ] && [ "$2" = https://github.com/ejarmand/codex ]; then\n'
+            '  printf "abc123\\t%s\\n" "$3"; exit 0\n'
+            'fi\n'
+            'exit 1\n'
+        )
+        git.chmod(0o755)
+        curl = commands / "curl"
+        curl.write_text(
+            f'#!/bin/sh\n'
+            f'out=\n'
+            f'while [ $# -gt 0 ]; do\n'
+            f'  case "$1" in\n'
+            f'    -o) out=$2; shift 2 ;;\n'
+            f'    -w) shift 2 ;;\n'
+            f'    -*) shift ;;\n'
+            f'    *) url=$1; shift ;;\n'
+            f'  esac\n'
+            f'done\n'
+            f'case "$url" in\n'
+            f'  https://github.com/openai/codex/releases/latest)\n'
+            f'    echo https://github.com/openai/codex/releases/tag/rust-v1.0.0 ;;\n'
+            f'  https://github.com/ejarmand/codex/releases/latest)\n'
+            f'    echo https://github.com/ejarmand/codex/releases/tag/fork-v1.0.0 ;;\n'
+            f'  */{upstream_name}) cp "{fixtures / upstream_name}" "$out" ;;\n'
+            f'  */codex-package_SHA256SUMS) cp "{fixtures / "codex-package_SHA256SUMS"}" "$out" ;;\n'
+            f'  */{fork_name}) cp "{fixtures / fork_name}" "$out" ;;\n'
+            f'  *) exit 1 ;;\n'
+            f'esac\n'
+        )
+        curl.chmod(0o755)
+
+        def run_codex(hostname, glibc):
+            env = dict(self.env)
+            env["PATH"] = str(commands) + ":" + os.defpath
+            env["HOSTNAME"] = hostname
+            env["TEST_GLIBC"] = glibc
+            result = subprocess.run(["bash", str(self.repo / "install-tools.sh")],
+                                    env=env, text=True, capture_output=True)
+            failures = next(
+                (line.split()[1:] for line in result.stderr.splitlines() if line.startswith("Failed:")),
+                [],
+            )
+            return result, failures
+
+        # Older Linux (e.g. Ubuntu 22.04, glibc 2.35) installs upstream musl.
+        result, failures = run_codex("server", "2.35")
+        self.assertIn("== codex", result.stdout, result.stdout + result.stderr)
+        self.assertNotIn("codex", failures, result.stdout + result.stderr)
+        self.assertEqual((self.home / ".local/share/codex/.release-tag").read_text().strip(), "rust-v1.0.0")
+        version = subprocess.run([str(self.home / ".local/bin/codex"), "--version"],
+                                 text=True, capture_output=True, check=True)
+        self.assertEqual(version.stdout.strip(), "upstream-musl")
+        self.assertEqual((self.home / ".local/bin/bwrap").resolve(),
+                         self.home / ".local/share/codex/codex-resources/bwrap")
+
+        # Newer Linux (glibc 2.39+) installs the fork build and switches cleanly.
+        result, failures = run_codex("cuica", "2.39")
+        self.assertIn("== codex", result.stdout, result.stdout + result.stderr)
+        self.assertNotIn("codex", failures, result.stdout + result.stderr)
+        self.assertEqual((self.home / ".local/share/codex/.release-tag").read_text().strip(),
+                         "fork-v1.0.0 abc123")
+        version = subprocess.run([str(self.home / ".local/bin/codex"), "--version"],
+                                 text=True, capture_output=True, check=True)
+        self.assertEqual(version.stdout.strip(), "fork-build")
+
+        # An IPv4-required host on older glibc fails loudly instead of installing upstream.
+        result, failures = run_codex("quinto", "2.35")
+        self.assertIn("== codex", result.stdout, result.stdout + result.stderr)
+        self.assertIn("codex", failures)
+        self.assertIn("requires glibc 2.39+", result.stderr)
+
+        # An unrunnable codex binary fails install_codex loudly.
+        make_tarball(fork_name, "#!/bin/sh\necho 'GLIBC_2.40 not found' >&2\nexit 127\n")
+        (self.home / ".local/share/codex/.release-tag").unlink()
+        result, failures = run_codex("cuica", "2.39")
+        self.assertIn("== codex", result.stdout, result.stdout + result.stderr)
+        self.assertIn("codex", failures)
+        self.assertIn("Installed codex cannot run on this host", result.stderr)
 
 
 

@@ -192,9 +192,22 @@ install_neovim() {
   release_install neovim/neovim "$tag" "$asset" "" "$DATA/neovim" 1 nvim=bin/nvim
 }
 
+# Does this Linux host have at least glibc MAJOR.MINOR?
+linux_glibc_at_least() {
+  v=$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{ print $2 }')
+  [ -n "$v" ] || v=$(ldd --version 2>/dev/null | awk 'NR == 1 { print $NF }')
+  echo "$v" | awk -F. -v req="$1" '{
+    if ($1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/) exit 1
+    split(req, r, ".")
+    if ($1 + 0 != r[1] + 0) exit !($1 + 0 > r[1] + 0)
+    exit !($2 + 0 >= r[2] + 0)
+  }'
+}
+
 install_codex() {
-  # The fork has no macOS build, so the Mac gets upstream's full package.
-  if [ $os = linux ]; then
+  # The fork has no macOS build and its Linux build needs glibc 2.39+, so
+  # macOS and older Linux hosts get upstream's full package instead.
+  if [ $os = linux ] && linux_glibc_at_least 2.39; then
     # Each push to the fork rebuilds and republishes fork-v<upstream version>
     # under the same tag, so the commit the tag points at tells builds apart.
     tag=$(latest_tag ejarmand/codex)
@@ -202,12 +215,18 @@ install_codex() {
     [ -n "$sha" ] || fail "Could not find the commit of ejarmand/codex $tag"
     build="$tag $sha"
     release_install ejarmand/codex "$tag" codex-fork-x86_64-linux.tar.gz "" "$DATA/codex" 0 codex=bin/codex
+    "$DATA/codex/bin/codex" --version >/dev/null || fail "Installed codex cannot run on this host"
     codex_sandbox
     codex_ip_family
   else
+    if [ $os = linux ] && [ "$ai_ipv4" = yes ]; then
+      fail "This host needs ejarmand/codex for ip_family, which requires glibc 2.39+"
+    fi
     tag=$(latest_tag openai/codex)
-    release_install openai/codex "$tag" codex-package-aarch64-apple-darwin.tar.gz codex-package_SHA256SUMS \
+    release_install openai/codex "$tag" "codex-package-$triple.tar.gz" codex-package_SHA256SUMS \
       "$DATA/codex" 0 codex=bin/codex
+    "$DATA/codex/bin/codex" --version >/dev/null || fail "Installed codex cannot run on this host"
+    [ $os != linux ] || codex_sandbox
   fi
 }
 
