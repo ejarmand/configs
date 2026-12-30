@@ -108,9 +108,9 @@ case $mode in
     if ! check >&2; then
       # On unrestricted hosts the bundled helper should work without sudo.
       [ "$restricted" = 1 ] || fail "The bundled helper failed; no AppArmor setup is needed on this host."
-      echo "Setup will install missing AppArmor packages, copy Codex's bundled helper, and load its profile." >&2
       answer=
       if [ -t 0 ] && [ -t 2 ]; then
+        echo "Setup will install missing AppArmor packages, copy Codex's bundled helper, and load its profile." >&2
         printf 'Set up the Codex sandbox with sudo? [y/N] ' >&2
         read -r answer || answer=
       fi

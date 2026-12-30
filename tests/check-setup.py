@@ -414,16 +414,22 @@ echo called >> "$HOME/installer-calls"
         script.write_text(text)
         commands = self.root / "commands"
         commands.mkdir()
-        for name, body in (("uname", "echo Linux"), ("dpkg-query", "exit 1"),
+        for name, body in (("uname", "echo Linux"), ("dpkg-query", "exit 1"), ("bwrap", "exit 0"),
                            ("sudo", 'echo "$*" > "$HOME/calls"; exit 1')):
             path = commands / name
             path.write_text("#!/bin/sh\n" + body + "\n")
             path.chmod(0o755)
         env = dict(self.env, PATH=f"{commands}:{os.defpath}")
-        args = ["bash", str(script), "ensure", "/bin/true"]
+        args = ["bash", str(script), "ensure", str(commands / "bwrap")]
         calls = self.home / "calls"
         result = subprocess.run(args, input="yes\n", env=env, text=True, capture_output=True)
         self.assertIn("Sandbox setup skipped", result.stderr)
+        self.assertNotIn("Setup will install", result.stderr)
+        self.assertFalse(calls.exists())
+        redirected = ["bash", "-c", 'exec "$@" 2>/dev/null', "check", *args]
+        result = run_with_terminal(redirected, env, "yes\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stderr, "")
         self.assertFalse(calls.exists())
         result = run_with_terminal(args, env, "n\n")
         self.assertIn("Set up the Codex sandbox with sudo? [y/N]", result.stderr)
