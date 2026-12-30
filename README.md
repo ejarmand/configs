@@ -68,7 +68,7 @@ Before downloading anything, the installer runs `install/security-fixes.sh` for
 October 2026's eMudhra CA key compromise and LiteLLM 1.107.0 release. It first
 looks for the LiteLLM payload without starting Python, and stops at once if it
 finds any. It then gives setup and shells a trust store that rejects the forged
-certificates, prompts for sudo when a system check or update needs it,
+certificates, asks before using sudo for each system check or update,
 removes pip `trusted-host` settings, and makes credential and agent
 directories owner-only. If the store still trusts the forged chains, it skips
 every update that would download and setup stops. A clean LiteLLM result lists
@@ -84,8 +84,10 @@ or later, and stops setup if the update fails or the old daemon is still
 running. It doesn't update when the trust store check failed. If the CLI is
 already patched but the daemon is old, it prints restart instructions. An unreadable daemon version is reported as unverified. It only
 prints what to do for the Mac app and when sudo is unavailable or declined.
-Hostnames don't determine sudo access. Without a terminal, only cached or
-passwordless sudo is used. Package upgrades can briefly interrupt Tailscale connections.
+The prompt explains what needs sudo. Only `y` or `yes` allows it, even
+with cached or passwordless access. Pressing Enter skips the remaining
+privileged security steps. With stdin or stderr redirected, these checks
+never invoke sudo. Package upgrades can briefly interrupt Tailscale connections.
 `python3 tests/check-tailscale-update.py` checks this against stub commands, and
 `python3 tests/check-security-fixes.py` checks the rest of the script and the
 order of its steps.
@@ -259,8 +261,8 @@ running its `setup` subcommand with sudo. That step installs missing `apparmor`
 and `apparmor-profiles` packages, updates the protected helper, and loads the
 profile. Ubuntu's `bubblewrap` and `apparmor-utils` packages are not required.
 Rerunning a configured installation does not prompt or invoke sudo. Declining
-setup, or running without an answer on stdin, leaves Codex marked as failed
-while the full installer continues with the other tools.
+setup or redirecting stdin or stderr skips the privileged step. The installer
+marks Codex as failed and continues with the other tools.
 
 To configure only Codex's sandbox without updating any tools, run:
 

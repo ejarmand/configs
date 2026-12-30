@@ -6,9 +6,10 @@ touches the real trust store, files, network or Tailscale.
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import tempfile
 import unittest
+
+from prompt_fixture import run_script
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -28,9 +29,11 @@ esac
 
 SUDO = r'''#!/bin/bash
 echo "sudo $*" >> "$STATE/calls"
-[ "$1" = -n ] && [ -e "$STATE/sudo-ok" ] || exit 1
+[ -e "$STATE/sudo-ok" ] || exit 1
+[ "$1" = -v ] && exit 0
+[ "$1" = -n ] || exit 1
 shift
-[ "$*" = true ] || exec "$@"
+exec "$@"
 '''
 
 BREW = r'''#!/bin/bash
@@ -83,10 +86,10 @@ class TailscaleChecks(unittest.TestCase):
         if new_daemon:
             (self.state / "new-daemon").write_text(new_daemon + "\n")
 
-    def run_check(self, failed=""):
-        result = subprocess.run(
+    def run_check(self, failed="", answers="y\n"):
+        result = run_script(
             ["/bin/bash", "-c", 'f=$1 was=$2; shift 2; . "$f"; failed=$was; tailscale_update; echo "failed=[$failed]"',
-             "check", str(self.functions), failed], env=self.env, text=True, capture_output=True)
+             "check", str(self.functions), failed], self.env, answers)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout + result.stderr
 
@@ -111,7 +114,17 @@ class TailscaleChecks(unittest.TestCase):
                 self.assertIn("failed=[]", out)
                 self.assertNotIn("update", self.calls().replace("tailscale_update", ""))
 
-    def test_old_version_updates_with_passwordless_sudo_and_checks_daemon(self):
+    def test_unattended_update_skips_even_passwordless_sudo(self):
+        self.install("1.98.0", new_client="1.104.2")
+        (self.state / "sudo-ok").touch()
+        self.stub("sudo", SUDO)
+        out = self.run_check(answers=None)
+        self.assertIn("Run sudo tailscale update", out)
+        self.assertNotIn("sudo", self.calls())
+        self.assertNotIn("update --yes", self.calls())
+        self.assertIn("failed=[]", out)
+
+    def test_old_version_updates_with_approved_sudo_and_checks_daemon(self):
         # 1.99.9 sorts after 1.104.2 as text, so this also checks numeric order.
         self.install("1.99.9", daemon="1.99.9-t1", new_client="1.104.3", new_daemon="1.104.3-t2")
         (self.state / "sudo-ok").touch()
