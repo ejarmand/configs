@@ -14,12 +14,13 @@ certificates or shows traces of the LiteLLM payload. Everything else it fixes
 when it can and reports when it can't, usually because the fix needs sudo.
 Fixed versions and indicators below were current on 2026-10-22.
 
-Run this as your normal user. When a step needs elevated access, it first
-tries cached or passwordless sudo, then prompts in a terminal if necessary.
-This applies on every host, including lab servers. Canceling the sudo prompt
-or failing authentication skips privileged steps for the rest of that run;
-the remaining checks continue. Without a terminal, it never prompts. Existing
-trust-check and malware failures still stop setup as described below.
+Run this as your normal user. Before each privileged step, the script explains
+the task and asks whether to run sudo. Only `y` or `yes` (ignoring
+case) allows it to run `sudo -v` and then the approved commands with `sudo -n`.
+If stdin or stderr is not a terminal, the script never invokes sudo, even
+with cached or passwordless access. Declining, pressing Enter, or failing
+authentication skips the remaining privileged steps in this script. The
+other checks continue. Trust-check and malware failures still stop setup.
 Only the individual system commands are elevated. Directory scans run as you,
 prune directories owned by other accounts, and inspect only your files and
 processes. The script does not scan other users' home directories with sudo.
@@ -114,8 +115,8 @@ the assumption that they were set on purpose.
 
 ### System and Homebrew stores
 
-The system's `ca-certificates` is upgraded with sudo, prompting when needed,
-on Linux hosts regardless of hostname. This runs before the
+On Linux, the script asks before upgrading the system's `ca-certificates`
+with sudo regardless of hostname. This runs before the
 store is checked, since the store it fixes is the one being checked; apt, dnf
 and yum check the package's signature with their own keys, not with TLS. macOS doesn't update
 `/etc/ssl/cert.pem` for this; Apple's own blocking of the intermediates was
@@ -175,8 +176,8 @@ files, `PRIVCOLLECT_ACTIVE`, this user's processes, and the images' digests.
 Any trace stops the whole run.
 
 Docker checks use the selected local Unix socket, never a remote endpoint.
-If access to the system Docker socket is denied, the script prompts for sudo
-and retries the image-digest and container-metadata queries. It doesn't
+If access to the system Docker socket is denied, the script asks before
+retrying the image-digest and container-metadata queries with sudo. It doesn't
 inspect container files, mounts, environment variables or logs, and never
 elevates access to another user's rootless socket.
 

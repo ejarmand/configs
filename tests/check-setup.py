@@ -8,6 +8,8 @@ import tarfile
 import tempfile
 import unittest
 
+from prompt_fixture import run_script as run_with_terminal
+
 REPO = Path(__file__).resolve().parent.parent
 
 
@@ -402,6 +404,32 @@ echo called >> "$HOME/installer-calls"
         self.assertTrue(cursor.is_symlink())
         self.assertEqual((storage / ".local/share/cursor-agent/version").read_text(), "old cursor")
         self.run_script("setup.sh")
+
+    def test_codex_sandbox_requires_terminal_approval_before_sudo(self):
+        script = self.repo / "install/codex-sandbox.sh"
+        # Simulate a restricted Linux host with missing sandbox setup.
+        text = script.read_text().replace("/proc/sys/kernel/apparmor_restrict_unprivileged_userns",
+                                          str(self.root / "restricted"))
+        (self.root / "restricted").write_text("1\n")
+        script.write_text(text)
+        commands = self.root / "commands"
+        commands.mkdir()
+        for name, body in (("uname", "echo Linux"), ("dpkg-query", "exit 1"),
+                           ("sudo", 'echo "$*" > "$HOME/calls"; exit 1')):
+            path = commands / name
+            path.write_text("#!/bin/sh\n" + body + "\n")
+            path.chmod(0o755)
+        env = dict(self.env, PATH=f"{commands}:{os.defpath}")
+        args = ["bash", str(script), "ensure", "/bin/true"]
+        calls = self.home / "calls"
+        result = subprocess.run(args, input="yes\n", env=env, text=True, capture_output=True)
+        self.assertIn("Sandbox setup skipped", result.stderr)
+        self.assertFalse(calls.exists())
+        result = run_with_terminal(args, env, "n\n")
+        self.assertIn("Set up the Codex sandbox with sudo? [y/N]", result.stderr)
+        self.assertFalse(calls.exists())
+        run_with_terminal(args, env, "yes\n")
+        self.assertIn(f"/bin/bash {script} setup ", calls.read_text())
 
     def test_codex_selects_build_by_glibc_and_verifies_binary(self):
         (self.repo / "install/security-fixes.sh").write_text("#!/bin/sh\nexit 0\n")

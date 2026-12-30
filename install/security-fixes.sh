@@ -2,7 +2,7 @@
 # Fixes for October 2026's eMudhra CA key compromise and the malicious LiteLLM
 # 1.107.0 release. install-tools.sh runs this before downloading anything and
 # stops if it fails. Safe to rerun; anything a machine doesn't have (Homebrew,
-# nvm, Docker, an env directory) is skipped. Sudo prompts when needed; declined
+# nvm, Docker, an env directory) is skipped. Ask before using sudo; declined
 # or unavailable privileges leave the affected step for later. Runs under
 # bash 3.2+.
 #
@@ -21,7 +21,7 @@
 #   CA directory so the system's directory can't add the roots back. Delete
 #   the file to go back to each tool's own store.
 # - Upgrades the system's ca-certificates when it still has those roots and
-#   sudo is available, prompting in a terminal when needed. The package manager
+#   the user approves sudo in a terminal. The package manager
 #   checks the package's signature, so this runs before the store is checked.
 #   With a checked store, upgrades Homebrew's, and rebuilds its generated
 #   bundle if the upgrade leaves it empty.
@@ -79,22 +79,28 @@ failed=
 SUDO=()
 sudo_declined=
 
-# Authenticate only for a step that needs privileges. Never elevate the whole
-# script or its directory scans. Let sudo read the password from the terminal;
-# unattended runs use cached/passwordless access only. Don't nag after a decline.
+# Ask before even validating credentials. Approval covers this step only.
+# A decline skips the remaining privileged steps in this script.
 sudo_ready() { # REASON
+  local answer
   SUDO=()
   [ "$(id -u)" = 0 ] && return 0
+  [ -z "$sudo_declined" ] && [ -t 0 ] && [ -t 2 ] || return 1
   command -v sudo >/dev/null || return 1
-  [ -z "$sudo_declined" ] || return 1
-  SUDO=(sudo -n)
-  sudo -n true 2>/dev/null && return 0
-  [ -t 2 ] || return 1
-  echo "Sudo is needed to $1. Authenticate at the sudo prompt, or cancel to skip privileged steps." >&2
+  printf 'Run sudo to %s? [y/N] ' "$1" >&2
+  read -r answer || answer=
+  case $answer in
+    y | Y | [Yy][Ee][Ss]) ;;
+    *)
+      sudo_declined=1
+      echo "Skipping the remaining privileged security checks and updates." >&2
+      return 1 ;;
+  esac
   # Ctrl-C at sudo's prompt declines elevation rather than aborting setup.
   trap ':' INT
   if sudo -v; then
     trap - INT
+    SUDO=(sudo -n)
     return 0
   fi
   trap - INT

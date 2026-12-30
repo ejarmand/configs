@@ -11,9 +11,10 @@ import os
 from pathlib import Path
 import shutil
 import socket
-import subprocess
 import tempfile
 import unittest
+
+from prompt_fixture import run_script
 
 REPO = Path(__file__).resolve().parent.parent
 SYSTEM_BUNDLE = Path("/etc/ssl/certs/ca-certificates.crt")
@@ -34,9 +35,7 @@ TAILSCALE = LOG + '''case "$*" in
   *) exit 2 ;;
 esac
 '''
-SUDO = LOG + '[ "$1" = -n ] || exit 1\nshift\n[ "$*" = true ] || exec "$@"\n'
-AUTH_SUDO = LOG + '''case "$*" in
-  "-n true") [ -e "$STATE/authenticated" ] ;;
+SUDO = LOG + '''case "$*" in
   "-v") [ ! -e "$STATE/declined" ] || exit 130
     : > "$STATE/authenticated" ;;
   *) [ "$1" = -n ] && [ -e "$STATE/authenticated" ] || exit 1
@@ -101,37 +100,17 @@ class SecurityFixesChecks(unittest.TestCase):
     def calls(self):
         return self.calls_file.read_text() if self.calls_file.exists() else ""
 
-    def run_steps(self, steps, ok=True, terminal=False, **env):
+    def run_steps(self, steps, ok=True, answers=None, **env):
         # Only the fixture's commands, the repo's chains and its ca-env.sh,
         # whatever the real paths hold.
         body = (f'set --; . "{self.functions}"\n'
                 f'pick() {{ [ -x "{self.bin}/$1" ] && echo "{self.bin}/$1"; }}\n'
                 f'CHAINS="{CHAINS}" CONFIGS_REPO="{REPO}"\n{steps}\n'
                 '[ -z "$failed" ] || { echo "failed:$failed" >&2; exit 1; }\n')
-        master, slave = os.openpty() if terminal else (None, None)
-        try:
-            result = subprocess.run([shutil.which("bash"), "-c", body], env={**self.env, **env}, text=True,
-                                    stdout=subprocess.PIPE, stderr=slave if terminal else subprocess.PIPE,
-                                    timeout=30)
-            errors = result.stderr or ""
-            if terminal:
-                os.close(slave)
-                slave = None
-                while True:
-                    try:
-                        chunk = os.read(master, 65536)
-                    except OSError:
-                        break
-                    if not chunk:
-                        break
-                    errors += chunk.decode()
-            out = result.stdout + errors
-            self.assertEqual(result.returncode == 0, ok, out)
-            return out
-        finally:
-            for fd in (master, slave):
-                if fd is not None:
-                    os.close(fd)
+        result = run_script([shutil.which("bash"), "-c", body], {**self.env, **env}, answers)
+        out = result.stdout + result.stderr
+        self.assertEqual(result.returncode == 0, ok, out)
+        return out
 
     def write_bundle(self, name, blocks):
         path = self.root / name
@@ -302,7 +281,7 @@ esac
 
     def test_passing_checks_go_on_to_the_updates(self):
         env = self.machine(SYSTEM_BUNDLE)
-        out = self.run_steps("main", **env)
+        out = self.run_steps("main", answers="yes\nyes\n", **env)
         calls = self.calls().splitlines()
         self.assertTrue(self.bundle.is_symlink(), out)
         for call in ("brew update --quiet", "brew upgrade ca-certificates",
@@ -322,20 +301,35 @@ esac
         self.assertEqual(ssh.stat().st_mode & 0o777, 0o700)
         self.assertEqual((ssh / "id_ed25519").stat().st_mode & 0o777, 0o600)
 
-    def test_sudo_prompts_in_terminal_and_reuses_authentication_on_lab_host(self):
+    def test_sudo_approval_is_per_step_even_with_cached_access(self):
         self.stub("id", "echo 1000\n")
-        self.stub("sudo", AUTH_SUDO)
-        out = self.run_steps('sudo_ready "check certificates"; sudo_ready "update Tailscale"',
-                             terminal=True, CONFIGS_NO_AGENTS="1")
-        self.assertIn("Sudo is needed to check certificates", out)
-        self.assertEqual(self.calls().splitlines().count("sudo -v"), 1)
+        self.stub("sudo", SUDO)
+        out = self.run_steps('sudo_ready "check certificates"; sudo_ready "update Tailscale" || echo skipped',
+                             answers="yes\nn\n", CONFIGS_NO_AGENTS="1")
+        self.assertIn("Run sudo to check certificates? [y/N]", out)
+        self.assertIn("Run sudo to update Tailscale? [y/N]", out)
+        self.assertIn("skipped", out)
+        self.assertEqual(self.calls().splitlines(), ["sudo -v"])
 
-    def test_declined_sudo_continues_without_repeated_prompts(self):
+    def test_decline_or_eof_never_calls_sudo_or_prompts_again(self):
         self.stub("id", "echo 1000\n")
-        self.stub("sudo", AUTH_SUDO)
+        self.stub("sudo", SUDO)
+        (self.state / "authenticated").touch()
+        for answers in ("n\n", "\n", "maybe\n", ""):
+            with self.subTest(answers=answers):
+                out = self.run_steps('sudo_ready "check certificates" || echo skipped; '
+                                     'sudo_ready "update Tailscale" || echo continued', answers=answers)
+                self.assertIn("skipped", out)
+                self.assertIn("continued", out)
+                self.assertEqual(out.count("[y/N]"), 1)
+                self.assertEqual(self.calls(), "")
+
+    def test_failed_authentication_continues_without_repeated_prompts(self):
+        self.stub("id", "echo 1000\n")
+        self.stub("sudo", SUDO)
         (self.state / "declined").touch()
         out = self.run_steps('sudo_ready "check certificates" || echo skipped; sudo_ready "update Tailscale" || echo continued',
-                             terminal=True)
+                             answers="yes\n")
         self.assertIn("continued", out)
         self.assertIn("continuing without privileged steps", out)
         self.assertEqual(self.calls().splitlines().count("sudo -v"), 1)
@@ -343,23 +337,23 @@ esac
     def test_interrupt_at_sudo_prompt_continues(self):
         self.stub("id", "echo 1000\n")
         self.stub("sudo", LOG + 'if [ "$1" = -v ]; then kill -INT "$PPID"; exit 130; fi; exit 1\n')
-        out = self.run_steps('sudo_ready "check certificates" || echo continued', terminal=True)
+        out = self.run_steps('sudo_ready "check certificates" || echo continued', answers="yes\n")
         self.assertIn("continued", out)
         self.assertIn("continuing without privileged steps", out)
 
     def test_system_ca_update_prompts_even_on_lab_host(self):
         self.stub("id", "echo 1000\n")
-        self.stub("sudo", AUTH_SUDO)
+        self.stub("sudo", SUDO)
         self.stub("apt-get", LOG + "exit 0\n")
-        self.run_steps("upgrade_system_store", terminal=True, CONFIGS_NO_AGENTS="1")
+        self.run_steps("upgrade_system_store", answers="yes\n", CONFIGS_NO_AGENTS="1")
         self.assertIn("sudo -v", self.calls())
         self.assertIn("--only-upgrade ca-certificates", self.calls())
 
     def test_tailscale_update_prompts_and_verifies_result(self):
         self.machine(SYSTEM_BUNDLE)
         self.stub("id", "echo 1000\n")
-        self.stub("sudo", AUTH_SUDO)
-        out = self.run_steps("tailscale_update", terminal=True, CONFIGS_NO_AGENTS="1")
+        self.stub("sudo", SUDO)
+        out = self.run_steps("tailscale_update", answers="yes\n", CONFIGS_NO_AGENTS="1")
         self.assertIn("sudo -v", self.calls())
         self.assertIn("Now client 1.104.2, daemon 1.104.2", out)
 
@@ -372,12 +366,16 @@ esac
         out = self.run_steps("litellm")
         self.assertNotIn("Found traces", out)
 
-    def test_unattended_sudo_does_not_prompt(self):
+    def test_unattended_checks_never_call_sudo(self):
         self.stub("id", "echo 1000\n")
-        self.stub("sudo", AUTH_SUDO)
-        out = self.run_steps('sudo_ready "check certificates" || echo skipped')
-        self.assertIn("skipped", out)
-        self.assertNotIn("sudo -v", self.calls())
+        self.stub("sudo", SUDO)
+        for answers, redirect in ((None, ""), ("", "<<< yes"), ("yes\n", "2>/dev/null")):
+            with self.subTest(redirect=redirect):
+                out = self.run_steps(f'sudo_ready "check certificates" {redirect} || echo skipped',
+                                     answers=answers)
+                self.assertIn("skipped", out)
+                self.assertNotIn("[y/N]", out)
+                self.assertEqual(self.calls(), "")
 
     def test_root_does_not_need_sudo(self):
         self.stub("id", "echo 0\n")
@@ -398,11 +396,11 @@ esac
         self.addCleanup(sock.close)
         self.functions.write_text(self.functions.read_text().replace("/var/run/docker.sock", str(sockpath)))
         (self.state / "authenticated").touch()
-        self.stub("sudo", AUTH_SUDO)
+        self.stub("sudo", SUDO)
         self.stub("docker", LOG + '''[ -n "$FIXTURE_ROOT" ] || exit 1
 echo "litellm:bad sha256:1bbcb1443bc962e45f5aad53fe3d2c30600e0379715fb6c664cdd3ac126c339e"
 ''')
-        out = self.run_steps("litellm", ok=False, DOCKER_HOST=f"unix://{sockpath}", CONFIGS_NO_AGENTS="1")
+        out = self.run_steps("litellm", ok=False, answers="y\n", DOCKER_HOST=f"unix://{sockpath}", CONFIGS_NO_AGENTS="1")
         self.assertIn("Docker image litellm:bad", out)
         self.assertIn(f"sudo -n {self.bin}/docker --host unix://{sockpath} images", self.calls())
         self.assertNotIn("sudo -n find", self.calls())
